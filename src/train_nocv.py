@@ -46,9 +46,9 @@ def run(args):
 
     param_str = build_logid_string(args)
 
-    # Azure ML
-    from azureml.core.run import Run
-    run = Run.get_context()
+    # Local experiment logging (Azure ML not required)
+    from local_run import LocalRun
+    run = LocalRun()
 
     # log arguments if it's not called by train_cv
     if not hasattr(args, 'folds_csv_dir'):
@@ -78,6 +78,9 @@ def run(args):
     else:
         logger.info(f"Loading label encoder: {args.label_encoder}")
 
+        # Compatibility with LabelEncoder pickles created using sklearn 0.19.1
+        import sklearn.preprocessing._label as current_label_module
+        sys.modules['sklearn.preprocessing.label'] = current_label_module
         with open(args.label_encoder, 'rb') as pickle_file:
             label_encoder = pickle.load(pickle_file)
 
@@ -161,6 +164,19 @@ def run(args):
 
     print('completed train()')
     print('val_metrics', val_metrics)
+
+    # Save trained model immediately, before holdout evaluation.
+    checkpoint_path = os.path.join(save_path, "trained_model.pth")
+    torch.save(model.state_dict(), checkpoint_path)
+
+    print(f"Model checkpoint saved: {checkpoint_path}")
+
+    # Skip expensive holdout evaluation when requested.
+    if os.environ.get("MEDICINEAI_SKIP_HOLDOUT", "0") == "1":
+        print("Holdout evaluation skipped.")
+        print("Training checkpoint is safely saved.")
+
+        return pd.DataFrame(), pd.DataFrame()
 
     run_metrics_list = log_metrics(val_metrics, 'val')
     predictions_dfs_list = []

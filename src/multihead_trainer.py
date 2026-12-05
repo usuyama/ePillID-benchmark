@@ -14,9 +14,9 @@ import gc
 
 DEBUG = False
 
-# Azure ML
-from azureml.core.run import Run
-run = Run.get_context()
+# Local experiment logging (Azure ML not required)
+from local_run import LocalRun
+run = LocalRun()
 
 def get_current_lr(optimizer):
     for g in optimizer.param_groups:
@@ -98,8 +98,8 @@ def create_dataloaders(ref_only_df, cons_train_df, cons_val_df,
 
     dataloaders = {x: torch.utils.data.DataLoader(
         image_datasets[x], batch_sampler=batch_samplers[x],
-        num_workers=6,
-        pin_memory=True) for x in ['train', 'val']}
+        num_workers=0,
+        pin_memory=False) for x in ['train', 'val']}
 
     dataloaders.update({'eval':val_dataloader, 'ref':ref_dataloader}) #keys match eval_model in metric_test_eval
 
@@ -238,7 +238,7 @@ def hneg_train_model(model, optimizer, scheduler,
                 run.log('{}_{}'.format(phase, prefix + 'pw-avg-precision'), precision_metrics['avg-precision'])
 
             # pandas DataFrame in evaluator has memory leak
-            checkpoint = 5
+            checkpoint = 1  # Jetson smoke test: validate every epoch
             if phase == 'val' and epoch % checkpoint == 0:
                 print("#### Checkpoint ###")
                 eval_logit = 'logit' in val_evaluator
@@ -273,7 +273,19 @@ def hneg_train_model(model, optimizer, scheduler,
                 if best_checkpoint_index + 1 == len(epoch_metrics['val']['micro-ap'].history):
                     has_waited = 1
                     best_model_wts = copy.deepcopy(model.state_dict())
-                    print(f"Saving the best model state dict, {best_value}, {best_checkpoint_index}")
+
+                    # Save best model immediately after validation improvement.
+                    checkpoint_path = os.path.join(results_dir, "best_model.pth")
+                    temp_path = checkpoint_path + ".tmp"
+
+                    torch.save(best_model_wts, temp_path)
+                    os.replace(temp_path, checkpoint_path)
+
+                    print(
+                        f"Best model saved: {checkpoint_path} "
+                        f"| epoch={epoch + 1} "
+                        f"| micro-AP={best_value:.6f}"
+                    )
                 else:
                     if has_waited >= earlystop_patience:
                         print("** Early stop in training: {} waits **".format(has_waited))
@@ -359,8 +371,7 @@ def train(ref_only_df,
     # Reduces the LR on plateaus
     exp_lr_scheduler = lr_scheduler.ReduceLROnPlateau(optimizer,
                                                       factor=args.lr_factor,
-                                                      patience=args.lr_patience,
-                                                      verbose=True)
+                                                      patience=args.lr_patience)
 
     if results_dir is None:
         results_dir = os.path.join(args.results_dir, build_logid_string(args))

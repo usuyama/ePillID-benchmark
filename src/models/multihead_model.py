@@ -21,13 +21,18 @@ class MultiheadModel(nn.Module):
     def forward(self, x, target, **kwargs):
         # the multi-instance model requires index array argument
         emb = self.embedding_model(x, **kwargs)
-        logits = self.binary_head(emb)
 
-        if target is None:
-            # for get_embedding
-            return {'emb': emb, 'logits': logits}
-        
-        arcface_logits = self.margin_head(emb, target, is_infer=False)
+        # Heads always run in fp32 (cosine/ArcFace margins are unstable in fp16).
+        # No-op when autocast is not active.
+        with torch.autocast(device_type=emb.device.type, enabled=False):
+            emb = emb.float()
+            logits = self.binary_head(emb)
+
+            if target is None:
+                # for get_embedding
+                return {'emb': emb, 'logits': logits}
+
+            arcface_logits = self.margin_head(emb, target, is_infer=False)
 
         return {'emb': emb, 'logits': logits, 'arcface_logits': arcface_logits}
 

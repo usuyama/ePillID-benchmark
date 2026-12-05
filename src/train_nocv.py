@@ -55,9 +55,29 @@ def run(args):
         for k, v in vars(args).items():
             run.tag(k, str(v))
 
-    save_path = os.path.join(args.results_dir, param_str)
+    if args.resume:
+        # resume into the same run directory as the checkpoint
+        if os.path.isdir(args.resume):
+            args.resume = os.path.join(args.resume, "last_checkpoint.pth")
+        save_path = os.path.dirname(os.path.abspath(args.resume))
+    elif args.run_dir:
+        save_path = args.run_dir
+    else:
+        save_path = os.path.join(args.results_dir, param_str)
     os.makedirs(save_path, exist_ok=True)
     print("save_path", save_path)
+
+    if args.seed is not None:
+        import random
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
+
+    # record the exact configuration of this run (never overwrite an earlier one)
+    import json
+    config_name = "config_resume_{}.json".format(datetime.datetime.now().strftime("%Y%m%d%H%M%S")) if args.resume else "config.json"
+    with open(os.path.join(save_path, config_name), "w") as f:
+        json.dump(vars(args), f, indent=2, default=str)
 
     logger.info(f"cuda.is_available={torch.cuda.is_available()}, n_gpu={torch.cuda.device_count()}")
 

@@ -149,10 +149,10 @@ def hneg_train_model(model, optimizer, scheduler,
         has_waited = ckpt['has_waited']
         stop_training = ckpt.get('stop_training', False)
         start_epoch = ckpt['epoch'] + 1
-        torch.set_rng_state(ckpt['rng_torch'])
+        torch.set_rng_state(ckpt['rng_torch'].cpu())
         np.random.set_state(ckpt['rng_numpy'])
         if ckpt.get('rng_cuda') is not None and torch.cuda.is_available():
-            torch.cuda.set_rng_state_all(ckpt['rng_cuda'])
+            torch.cuda.set_rng_state_all([t.cpu() for t in ckpt['rng_cuda']])
         if os.path.exists(best_ckpt_path):
             best_model_wts = torch.load(best_ckpt_path, map_location=device, weights_only=True)
         del ckpt

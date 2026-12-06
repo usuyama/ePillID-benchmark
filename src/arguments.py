@@ -43,6 +43,14 @@ def common_parser():
 
     parser.add_argument('--load_config', help='load a pre-defined config from a json file')
 
+    # MedicineAI / Jetson additions (defaults preserve original behaviour)
+    parser.add_argument('--amp', default='0', type=strtobool, help='mixed precision (fp16 autocast + GradScaler) for training forward/backward')
+    parser.add_argument('--num_workers', type=int, default=0, help='DataLoader workers for train/val loaders')
+    parser.add_argument('--val_every', type=int, default=1, help='run full metric validation every N epochs')
+    parser.add_argument('--run_dir', default=None, help='explicit output directory for this run (default: timestamped dir in results_dir)')
+    parser.add_argument('--resume', default=None, help='path to last_checkpoint.pth (or its run dir) to resume training exactly')
+    parser.add_argument('--seed', type=int, default=None, help='random seed (python, numpy, torch)')
+
     return parser
 
 

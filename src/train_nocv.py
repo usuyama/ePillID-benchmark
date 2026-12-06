@@ -46,18 +46,38 @@ def run(args):
 
     param_str = build_logid_string(args)
 
-    # Azure ML
-    from azureml.core.run import Run
-    run = Run.get_context()
+    # Local experiment logging (Azure ML not required)
+    from local_run import LocalRun
+    run = LocalRun()
 
     # log arguments if it's not called by train_cv
     if not hasattr(args, 'folds_csv_dir'):
         for k, v in vars(args).items():
             run.tag(k, str(v))
 
-    save_path = os.path.join(args.results_dir, param_str)
+    if args.resume:
+        # resume into the same run directory as the checkpoint
+        if os.path.isdir(args.resume):
+            args.resume = os.path.join(args.resume, "last_checkpoint.pth")
+        save_path = os.path.dirname(os.path.abspath(args.resume))
+    elif args.run_dir:
+        save_path = args.run_dir
+    else:
+        save_path = os.path.join(args.results_dir, param_str)
     os.makedirs(save_path, exist_ok=True)
     print("save_path", save_path)
+
+    if args.seed is not None:
+        import random
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
+
+    # record the exact configuration of this run (never overwrite an earlier one)
+    import json
+    config_name = "config_resume_{}.json".format(datetime.datetime.now().strftime("%Y%m%d%H%M%S")) if args.resume else "config.json"
+    with open(os.path.join(save_path, config_name), "w") as f:
+        json.dump(vars(args), f, indent=2, default=str)
 
     logger.info(f"cuda.is_available={torch.cuda.is_available()}, n_gpu={torch.cuda.device_count()}")
 
@@ -78,6 +98,9 @@ def run(args):
     else:
         logger.info(f"Loading label encoder: {args.label_encoder}")
 
+        # Compatibility with LabelEncoder pickles created using sklearn 0.19.1
+        import sklearn.preprocessing._label as current_label_module
+        sys.modules['sklearn.preprocessing.label'] = current_label_module
         with open(args.label_encoder, 'rb') as pickle_file:
             label_encoder = pickle.load(pickle_file)
 
@@ -161,6 +184,19 @@ def run(args):
 
     print('completed train()')
     print('val_metrics', val_metrics)
+
+    # Save trained model immediately, before holdout evaluation.
+    checkpoint_path = os.path.join(save_path, "trained_model.pth")
+    torch.save(model.state_dict(), checkpoint_path)
+
+    print(f"Model checkpoint saved: {checkpoint_path}")
+
+    # Skip expensive holdout evaluation when requested.
+    if os.environ.get("MEDICINEAI_SKIP_HOLDOUT", "0") == "1":
+        print("Holdout evaluation skipped.")
+        print("Training checkpoint is safely saved.")
+
+        return pd.DataFrame(), pd.DataFrame()
 
     run_metrics_list = log_metrics(val_metrics, 'val')
     predictions_dfs_list = []

@@ -25,8 +25,8 @@ def create_eval_dataloaders(img_df,
 
     dataloader = torch.utils.data.DataLoader(
         clasif_eval_dataset, batch_size=batch_size,
-        shuffle=False, num_workers=3, drop_last=False,
-        pin_memory=True)
+        shuffle=False, num_workers=0, drop_last=False,
+        pin_memory=False)
 
     return dataloader, clasif_eval_dataset
 

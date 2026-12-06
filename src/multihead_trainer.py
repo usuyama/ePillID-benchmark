@@ -14,9 +14,9 @@ import gc
 
 DEBUG = False
 
-# Azure ML
-from azureml.core.run import Run
-run = Run.get_context()
+# Local experiment logging (Azure ML not required)
+from local_run import LocalRun
+run = LocalRun()
 
 def get_current_lr(optimizer):
     for g in optimizer.param_groups:
@@ -62,7 +62,7 @@ from metric_test_eval import MetricEmbeddingEvaluator, LogitEvaluator, create_si
 def create_dataloaders(ref_only_df, cons_train_df, cons_val_df,
                        label_encoder, torch_transform, labelcol,
                        batch_size, add_perspective=False,
-                       n_samples_per_class=6):
+                       n_samples_per_class=6, num_workers=0):
     # no zero-shot option for now
     train_df = pd.concat([ref_only_df] + [cons_train_df], sort = False)
     train_df = train_df.sample(frac=1.0)
@@ -98,8 +98,8 @@ def create_dataloaders(ref_only_df, cons_train_df, cons_val_df,
 
     dataloaders = {x: torch.utils.data.DataLoader(
         image_datasets[x], batch_sampler=batch_samplers[x],
-        num_workers=6,
-        pin_memory=True) for x in ['train', 'val']}
+        num_workers=num_workers,
+        pin_memory=False) for x in ['train', 'val']}
 
     dataloaders.update({'eval':val_dataloader, 'ref':ref_dataloader}) #keys match eval_model in metric_test_eval
 
@@ -117,17 +117,51 @@ def hneg_train_model(model, optimizer, scheduler,
                 train_with_side_labels=True,
                 sidepairs_agg='post_mean',
                 metric_evaluator_type='euclidean',
-                val_evaluator='metric'
+                val_evaluator='metric',
+                use_amp=False,
+                val_every=1,
+                resume_path=None
                 ):
 
     since = time.time()
     best_model_wts = copy.deepcopy(model.state_dict())
     has_waited = 0
     stop_training = False
+    start_epoch = 0
 
     epoch_metrics = MetricsCollection()
 
-    for epoch in range(num_epochs):
+    use_amp = bool(use_amp) and device.type == 'cuda'
+    scaler = torch.amp.GradScaler('cuda', enabled=use_amp)
+    print(f"AMP enabled: {use_amp}")
+
+    last_ckpt_path = os.path.join(results_dir, "last_checkpoint.pth")
+    best_ckpt_path = os.path.join(results_dir, "best_model.pth")
+
+    if resume_path:
+        print(f"Resuming from {resume_path}")
+        ckpt = torch.load(resume_path, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt['model'])
+        optimizer.load_state_dict(ckpt['optimizer'])
+        scheduler.load_state_dict(ckpt['scheduler'])
+        scaler.load_state_dict(ckpt['scaler'])
+        epoch_metrics = ckpt['epoch_metrics']
+        has_waited = ckpt['has_waited']
+        stop_training = ckpt.get('stop_training', False)
+        start_epoch = ckpt['epoch'] + 1
+        torch.set_rng_state(ckpt['rng_torch'].cpu())
+        np.random.set_state(ckpt['rng_numpy'])
+        if ckpt.get('rng_cuda') is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all([t.cpu() for t in ckpt['rng_cuda']])
+        if os.path.exists(best_ckpt_path):
+            best_model_wts = torch.load(best_ckpt_path, map_location=device, weights_only=True)
+        del ckpt
+        gc.collect()
+        print(f"Resumed: next epoch={start_epoch}, has_waited={has_waited}")
+
+    for epoch in range(start_epoch, num_epochs):
+        if stop_training:
+            break
         print('Epoch {}/{}'.format(epoch, num_epochs - 1))
         print('-' * 10)
 
@@ -167,7 +201,11 @@ def hneg_train_model(model, optimizer, scheduler,
                 # forward
                 # track history if only in train
                 with torch.set_grad_enabled(phase == 'train'):
-                    all_outputs = model(inputs, labels)
+                    with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
+                        all_outputs = model(inputs, labels)
+                    if use_amp:
+                        # losses (margins, distances, softmax over 9.8k classes) in fp32
+                        all_outputs = {k: v.float() for k, v in all_outputs.items()}
                     loss_outputs = criterion(all_outputs, labels, is_front=batch_data['is_front'], is_ref=batch_data['is_ref'])
 
                     if loss_outputs is None:
@@ -191,9 +229,11 @@ def hneg_train_model(model, optimizer, scheduler,
 
                     # backward + optimize only if in training phase
                     if phase == 'train':
-                        loss_outputs['loss'].backward()
+                        scaler.scale(loss_outputs['loss']).backward()
+                        scaler.unscale_(optimizer)
                         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
-                        optimizer.step()
+                        scaler.step(optimizer)
+                        scaler.update()
                         lr = get_current_lr(optimizer)
                         batch_metrics.add(phase, 'lr', lr, inputs.size(0))
 
@@ -238,7 +278,7 @@ def hneg_train_model(model, optimizer, scheduler,
                 run.log('{}_{}'.format(phase, prefix + 'pw-avg-precision'), precision_metrics['avg-precision'])
 
             # pandas DataFrame in evaluator has memory leak
-            checkpoint = 5
+            checkpoint = max(1, int(val_every))
             if phase == 'val' and epoch % checkpoint == 0:
                 print("#### Checkpoint ###")
                 eval_logit = 'logit' in val_evaluator
@@ -253,6 +293,12 @@ def hneg_train_model(model, optimizer, scheduler,
                         run.log('{}_{}_logit'.format(phase, key), value)
 
                     del metrics_results
+                    # all_avg_precision() opens a PR-curve figure (~3M points) that was never
+                    # closed during training -> ~300-600 MB leaked per validation (OOM on Jetson).
+                    import matplotlib
+                    matplotlib.use('Agg')
+                    import matplotlib.pyplot as plt
+                    plt.close('all')
                     gc.collect()
 
                 # eval using embedding distances
@@ -267,13 +313,31 @@ def hneg_train_model(model, optimizer, scheduler,
                         run.log('{}_{}_metric'.format(phase, key), value)
 
                     del metrics_results
+                    # all_avg_precision() opens a PR-curve figure (~3M points) that was never
+                    # closed during training -> ~300-600 MB leaked per validation (OOM on Jetson).
+                    import matplotlib
+                    matplotlib.use('Agg')
+                    import matplotlib.pyplot as plt
+                    plt.close('all')
                     gc.collect()
 
                 best_value, best_checkpoint_index = epoch_metrics['val']['micro-ap'].best(mode='max')
                 if best_checkpoint_index + 1 == len(epoch_metrics['val']['micro-ap'].history):
                     has_waited = 1
                     best_model_wts = copy.deepcopy(model.state_dict())
-                    print(f"Saving the best model state dict, {best_value}, {best_checkpoint_index}")
+
+                    # Save best model immediately after validation improvement.
+                    checkpoint_path = os.path.join(results_dir, "best_model.pth")
+                    temp_path = checkpoint_path + ".tmp"
+
+                    torch.save(best_model_wts, temp_path)
+                    os.replace(temp_path, checkpoint_path)
+
+                    print(
+                        f"Best model saved: {checkpoint_path} "
+                        f"| epoch={epoch + 1} "
+                        f"| micro-AP={best_value:.6f}"
+                    )
                 else:
                     if has_waited >= earlystop_patience:
                         print("** Early stop in training: {} waits **".format(has_waited))
@@ -287,6 +351,29 @@ def hneg_train_model(model, optimizer, scheduler,
                     scheduler.step()
 
         print()  # end of epoch
+
+        # Full resumable checkpoint after every epoch (atomic replace).
+        state = {
+            'epoch': epoch,
+            'model': model.state_dict(),
+            'optimizer': optimizer.state_dict(),
+            'scheduler': scheduler.state_dict(),
+            'scaler': scaler.state_dict(),
+            'epoch_metrics': epoch_metrics,
+            'has_waited': has_waited,
+            'stop_training': stop_training,
+            'rng_torch': torch.get_rng_state(),
+            'rng_numpy': np.random.get_state(),
+            'rng_cuda': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+        }
+        torch.save(state, last_ckpt_path + ".tmp")
+        os.replace(last_ckpt_path + ".tmp", last_ckpt_path)
+        del state
+        print(f"Saved resumable checkpoint: {last_ckpt_path} (epoch {epoch})")
+        if torch.cuda.is_available():
+            print(f"GPU mem peak this epoch: {torch.cuda.max_memory_allocated() / 2**20:.0f} MiB")
+            torch.cuda.reset_peak_memory_stats()
+
         if stop_training:
             break
 
@@ -344,7 +431,8 @@ def train(ref_only_df,
         torch_transform,
         labelcol,
         batch_size,
-        add_perspective=add_perspective
+        add_perspective=add_perspective,
+        num_workers=getattr(args, 'num_workers', 0)
         )
 
     model, device = init_mod_dev(args, label_encoder)
@@ -359,8 +447,7 @@ def train(ref_only_df,
     # Reduces the LR on plateaus
     exp_lr_scheduler = lr_scheduler.ReduceLROnPlateau(optimizer,
                                                       factor=args.lr_factor,
-                                                      patience=args.lr_patience,
-                                                      verbose=True)
+                                                      patience=args.lr_patience)
 
     if results_dir is None:
         results_dir = os.path.join(args.results_dir, build_logid_string(args))
@@ -392,6 +479,9 @@ def train(ref_only_df,
                              sidepairs_agg=args.sidepairs_agg,
                              train_with_side_labels=args.train_with_side_labels,
                              metric_evaluator_type=args.metric_evaluator_type,
-                             val_evaluator=val_evaluator)
+                             val_evaluator=val_evaluator,
+                             use_amp=getattr(args, 'amp', False),
+                             val_every=getattr(args, 'val_every', 1),
+                             resume_path=getattr(args, 'resume', None))
 
     return model, best_val_metrics

@@ -1,4 +1,12 @@
 import numpy as np
+
+# Compatibility for legacy imgaug with NumPy 1.24+
+np.__dict__.setdefault("bool", bool)
+np.__dict__.setdefault("int", int)
+np.__dict__.setdefault("float", float)
+np.__dict__.setdefault("complex", complex)
+np.__dict__.setdefault("object", object)
+
 from PIL import Image
 
 from torch.utils.data import Dataset

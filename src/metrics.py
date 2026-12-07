@@ -167,8 +167,7 @@ def microavg_precision(predictions_df, report_k_prec_indices = 4, do_pr_plot = T
 
             precision_metrics['PR-curve'] = plt
 
-
-        return precision_metrics
+    return precision_metrics
 
 def all_avg_precision(predictions_df, do_pr_plot=True, per_class=True):
     n_classes = len(predictions_df.score[0])
@@ -245,8 +244,7 @@ def all_avg_precision(predictions_df, do_pr_plot=True, per_class=True):
 
         precision_metrics['PR-curve'] = plt
 
-
-        return precision_metrics
+    return precision_metrics
 
 def global_average_precision(labels, scores, k=None):
     """

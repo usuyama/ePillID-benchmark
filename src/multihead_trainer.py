@@ -286,7 +286,7 @@ def hneg_train_model(model, optimizer, scheduler,
                     print("Evaluating logit metrics")
                     # logit eval                
                     logit_evaluator.multihead_model = model
-                    metrics_results, _ = logit_evaluator.eval_model(device, dataloaders)
+                    metrics_results, _ = logit_evaluator.eval_model(device, dataloaders, do_pr_plot=False)
 
                     for key, value in [(key, value) for key, value in metrics_results.items() if isinstance(value, (int, float))]:
                         epoch_metrics.add(phase, key, value, 1)
@@ -306,7 +306,7 @@ def hneg_train_model(model, optimizer, scheduler,
                 if eval_metric_embedding:
                     print("Evaluating metric metrics")
                     evaluator.siamese_model = model.embedding_model # DataParallel
-                    metrics_results, _ = evaluator.eval_model(device, dataloaders)
+                    metrics_results, _ = evaluator.eval_model(device, dataloaders, do_pr_plot=False)
 
                     for key, value in [(key, value) for key, value in metrics_results.items() if isinstance(value, (int, float))]:
                         epoch_metrics.add(phase, key, value, 1)

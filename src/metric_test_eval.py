@@ -225,7 +225,8 @@ class MetricEmbeddingEvaluator(ModelEvaluator):
                 device, eval_ref_dataloaders,
                 topk=(1, 5),
                 do_pr_metrics=True,
-                add_single_side_eval=False):
+                add_single_side_eval=False,
+                do_pr_plot=True):
 
         since = time.time()
         self.multihead_model.eval() # Set all model to evaluate mode
@@ -353,7 +354,7 @@ class MetricEmbeddingEvaluator(ModelEvaluator):
         print(all_metrics_results)
 
         if do_pr_metrics:
-            precision_metrics = all_avg_precision(predictions_df)
+            precision_metrics = all_avg_precision(predictions_df, do_pr_plot=do_pr_plot, per_class=do_pr_plot)
             all_metrics_results.update(precision_metrics)
 
         return all_metrics_results, predictions_df
@@ -413,7 +414,8 @@ class LogitEvaluator(ModelEvaluator):
                 device, eval_ref_dataloaders,
                 topk=(1, 5),
                 do_pr_metrics=True,
-                add_single_side_eval=False):
+                add_single_side_eval=False,
+                do_pr_plot=True):
 
         since = time.time()
         self.multihead_model.eval() # Set all model to evaluate mode
@@ -518,7 +520,7 @@ class LogitEvaluator(ModelEvaluator):
         print('Evaluation complete in {:.0f}m {:.0f}s'.format(time_elapsed // 60, time_elapsed % 60))
         
         if do_pr_metrics:
-            precision_metrics = all_avg_precision(predictions_df)
+            precision_metrics = all_avg_precision(predictions_df, do_pr_plot=do_pr_plot, per_class=do_pr_plot)
             all_metrics_results.update(precision_metrics)
 
         return all_metrics_results, predictions_df

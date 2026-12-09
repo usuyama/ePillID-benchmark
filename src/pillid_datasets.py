@@ -1,4 +1,8 @@
 import numpy as np
+
+# imgaug uses np.bool, np.int, ... which NumPy 1.24 removed
+for _name, _type in [("bool", bool), ("int", int), ("float", float), ("complex", complex), ("object", object)]:
+    np.__dict__.setdefault(_name, _type)
 from PIL import Image
 
 from torch.utils.data import Dataset

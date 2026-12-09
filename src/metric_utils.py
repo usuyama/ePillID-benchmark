@@ -215,8 +215,10 @@ class FunctionNegativeTripletSelector(TripletSelector):
                                                                       is_front=is_front, is_ref=is_ref,
                                                                       distance_matrix=distance_matrix, only_top_negatives=False)
 
-        if positive_pairs is None:
-            warnings.warn('The positive_pairs from HardNegativePairSelector was None')
+        # HardNegativePairSelector returns None when a batch has no positive or no negative
+        # pairs (e.g. all samples of one pill type); there is then no valid triplet.
+        if positive_pairs is None or negative_pairs is None:
+            warnings.warn('No positive or negative pairs from HardNegativePairSelector; skipping triplets')
             return None
 
         found_posneg_pairs = False

@@ -11,6 +11,9 @@ from sklearn.model_selection import StratifiedKFold
 from tqdm import tqdm
 from collections import defaultdict
 import gc
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
 
 DEBUG = False
 
@@ -253,6 +256,9 @@ def hneg_train_model(model, optimizer, scheduler,
                         run.log('{}_{}_logit'.format(phase, key), value)
 
                     del metrics_results
+                    # all_avg_precision() draws a PR-curve figure on every validation that is never
+                    # closed; close it, or memory grows by hundreds of MB per validation
+                    plt.close('all')
                     gc.collect()
 
                 # eval using embedding distances
@@ -267,6 +273,9 @@ def hneg_train_model(model, optimizer, scheduler,
                         run.log('{}_{}_metric'.format(phase, key), value)
 
                     del metrics_results
+                    # all_avg_precision() draws a PR-curve figure on every validation that is never
+                    # closed; close it, or memory grows by hundreds of MB per validation
+                    plt.close('all')
                     gc.collect()
 
                 best_value, best_checkpoint_index = epoch_metrics['val']['micro-ap'].best(mode='max')
